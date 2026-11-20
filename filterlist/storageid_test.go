@@ -23,6 +23,23 @@ func TestStorageID_UnmarshalBinary(t *testing.T) {
 	assert.Equal(t, orig, decoded)
 }
 
+func TestStorageID_UnmarshalBinary_negativeRuleIdx(t *testing.T) {
+	t.Parallel()
+
+	data, err := filterlist.NewStorageID(1, -1).AppendBinary(nil)
+	require.NoError(t, err)
+
+	var decoded filterlist.StorageID
+	err = decoded.UnmarshalBinary(data)
+	assert.Error(t, err)
+}
+
+func TestStorageID_RuleIdx(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, int64(26), testStrgID1Rule2.RuleIdx())
+}
+
 func BenchmarkStorageID_UnmarshalBinary(b *testing.B) {
 	orig := testStrgID1Rule2
 
