@@ -8,6 +8,7 @@ import (
 
 	"github.com/AdguardTeam/urlfilter/filterlist"
 	"github.com/AdguardTeam/urlfilter/internal/lookup"
+	"github.com/AdguardTeam/urlfilter/internal/ufcbor"
 	"github.com/AdguardTeam/urlfilter/internal/uftest"
 	"github.com/AdguardTeam/urlfilter/rules"
 	"github.com/fxamacker/cbor/v2"
@@ -184,6 +185,91 @@ func TestShortcutIndex_AppendMatching_shortcutLength(t *testing.T) {
 
 			r := rules.NewRequestForHostname(hostname)
 			assertMatch(t, idx, r, filterlist.NewStorageID(1, 0))
+		})
+	}
+}
+
+func TestShortcutIndex_Add_notRuleID(t *testing.T) {
+	t.Parallel()
+
+	r, err := rules.NewNetworkRule(testRule, uftest.ListID1)
+	require.NoError(t, err)
+
+	idx := lookup.NewShortcutIndex()
+
+	// IDs with a negative rule index are the index's own markers.
+	assert.False(t, idx.Add(r, filterlist.NewStorageID(uftest.ListID1, -1)))
+	assertMatch(t, idx, rules.NewRequestForHostname(uftest.Host), filterlist.StorageID{})
+}
+
+func TestShortcutIndex_Reset(t *testing.T) {
+	t.Parallel()
+
+	s := newBaseFilterStorage(t)
+
+	fresh := lookup.NewShortcutIndex()
+	loadIndex(t, fresh, s)
+
+	reused := lookup.NewShortcutIndex()
+	loadIndex(t, reused, newStorage(t, testRuleTextAll))
+	reused.Reset()
+	loadIndex(t, reused, s)
+
+	assertSameShortcutResults(t, fresh, reused)
+}
+
+func TestShortcutIndex_UnmarshalBinary_invalid(t *testing.T) {
+	t.Parallel()
+
+	enc := ufcbor.NewEncoder()
+
+	// appendIDs appends an encoded array of ids to orig.
+	appendIDs := func(orig []byte, ids ...filterlist.StorageID) (res []byte) {
+		res = enc.EncodeArrayStart(orig, uint64(len(ids)))
+		for _, id := range ids {
+			var err error
+			res, err = id.AppendBinary(res)
+			require.NoError(t, err)
+		}
+
+		return res
+	}
+
+	validID := filterlist.NewStorageID(uftest.ListID1, 0)
+	scBytes := []byte("abcde")
+
+	testCases := []struct {
+		name string
+		data []byte
+	}{{
+		name: "no_ids",
+		data: appendIDs(enc.EncodeBytes(enc.EncodeMapStart(nil, 1), scBytes)),
+	}, {
+		name: "negative_rule_idx",
+		data: appendIDs(
+			enc.EncodeBytes(enc.EncodeMapStart(nil, 1), scBytes),
+			filterlist.NewStorageID(uftest.ListID1, -1),
+		),
+	}, {
+		name: "duplicate_shortcut",
+		data: appendIDs(
+			enc.EncodeBytes(
+				appendIDs(enc.EncodeBytes(enc.EncodeMapStart(nil, 2), scBytes), validID),
+				scBytes,
+			),
+			validID,
+		),
+	}, {
+		name: "bad_shortcut_length",
+		data: appendIDs(enc.EncodeBytes(enc.EncodeMapStart(nil, 1), []byte("abcd")), validID),
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			idx := lookup.NewShortcutIndex()
+			assert.Error(t, idx.UnmarshalBinary(tc.data))
 		})
 	}
 }
