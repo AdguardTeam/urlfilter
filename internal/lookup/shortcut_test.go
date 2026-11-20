@@ -34,6 +34,10 @@ func TestShortcutIndex_Add(t *testing.T) {
 		want: assert.True,
 		name: "success",
 		text: testRuleText,
+	}, {
+		want: assert.True,
+		name: "shortcut_length",
+		text: testRuleShortcutLength + "\n",
 	}}
 
 	for _, tc := range testCases {
@@ -158,6 +162,28 @@ func TestShortcutIndex_AppendMatching(t *testing.T) {
 
 			r := rules.NewRequest(tc.urlStr, tc.urlStr, rules.TypeOther)
 			assertMatch(t, idx, r, tc.wantID)
+		})
+	}
+}
+
+// testRuleShortcutLength is a rule with a shortcut of exactly shortcutLength
+// characters.
+const testRuleShortcutLength = "||ab.cd^"
+
+func TestShortcutIndex_AppendMatching_shortcutLength(t *testing.T) {
+	t.Parallel()
+
+	s := newStorage(t, testRuleShortcutLength+"\n")
+	idx := lookup.NewShortcutIndex()
+	loadIndex(t, idx, s)
+
+	// The shortcut is at the very end of the URLs of these requests.
+	for _, hostname := range []string{"ab.cd", "www.ab.cd"} {
+		t.Run(hostname, func(t *testing.T) {
+			t.Parallel()
+
+			r := rules.NewRequestForHostname(hostname)
+			assertMatch(t, idx, r, filterlist.NewStorageID(1, 0))
 		})
 	}
 }
