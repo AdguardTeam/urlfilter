@@ -993,8 +993,6 @@ func (m *dnsEngineMeasurement) run(
 	hostnames []string,
 	numIter int,
 ) (allMatched bool) {
-	runtime.GC()
-
 	m.initialSum += heapAlloc()
 
 	dnsEngine := urlfilter.NewDNSEngine(s)
@@ -1016,6 +1014,9 @@ func (m *dnsEngineMeasurement) run(
 	}
 
 	m.afterMatchingSum += heapAlloc()
+
+	// Don't let the engine be collected before the last measurement.
+	runtime.KeepAlive(dnsEngine)
 
 	return allMatched
 }

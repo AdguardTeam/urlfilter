@@ -216,8 +216,6 @@ func (m *networkEngineMeasurement) run(
 ) {
 	tb.Helper()
 
-	runtime.GC()
-
 	m.initialSum += heapAlloc()
 
 	e := newTestNetworkEngine(tb)
@@ -235,6 +233,9 @@ func (m *networkEngineMeasurement) run(
 	mustMatchOnce(tb, matchedOnce)
 
 	m.afterMatchingSum += heapAlloc()
+
+	// Don't let the engine be collected before the last measurement.
+	runtime.KeepAlive(e)
 }
 
 // reqTypeToInternal converts a string value from requests.json to a valid
