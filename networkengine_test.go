@@ -109,6 +109,44 @@ func TestMatchSimplePattern(t *testing.T) {
 	assert.NotNil(t, rule)
 }
 
+func TestNetworkEngine_AppendAllMatching_duplicates(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		ruleText  string
+		url       string
+		sourceURL string
+	}{{
+		// The shortcut "ab.cd" is twice in the URL.
+		name:      "shortcut",
+		ruleText:  "||ab.cd^",
+		url:       "https://ab.cd/ab.cd",
+		sourceURL: "",
+	}, {
+		// Both permitted domains are domains of the source.
+		name:      "domain",
+		ruleText:  "/ads$domain=example.org|sub.example.org",
+		url:       "https://ads.example/ads",
+		sourceURL: "https://sub.example.org/",
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newTestRuleStorage(t, uftest.ListID1, tc.ruleText)
+			engine := urlfilter.NewNetworkEngine(s)
+
+			r := rules.NewRequest(tc.url, tc.sourceURL, rules.TypeOther)
+			got := engine.AppendAllMatching(nil, r)
+			require.Len(t, got, 1)
+
+			assert.Equal(t, tc.ruleText, got[0].String())
+		})
+	}
+}
+
 // BenchmarkNetworkEngine_heapAlloc is a benchmark used to measure changes in
 // the heap-allocated memory during typical operation of a network engine.  It
 // reports the following additional metrics:
