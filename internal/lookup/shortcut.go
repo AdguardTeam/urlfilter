@@ -345,8 +345,15 @@ var _ ufencoding.BinaryUnmarshalerRest = (*ShortcutIndex)(nil)
 
 // UnmarshalBinaryRest implements the [ufencoding.BinaryUnmarshalerRest]
 // interface for *ShortcutIndex.  b should be data that has been encoded by
-// [ShortcutIndex.AppendBinary].
+// [ShortcutIndex.AppendBinary].  If it returns an error, idx is empty.
 func (idx *ShortcutIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error) {
+	defer func() {
+		if err != nil {
+			// Don't leave the shortcuts decoded before the error.
+			idx.Reset()
+		}
+	}()
+
 	rest = b
 
 	dec := ufcbor.NewDecoder()
@@ -354,16 +361,15 @@ func (idx *ShortcutIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error)
 	l, rest := dec.DecodeMapStart(rest)
 
 	var keyBuffer []byte
-	idx.rules = make(map[shortcut]filterlist.StorageID, l)
+	// Don't trust l for the size, since every entry takes more than one byte.
+	idx.rules = make(map[shortcut]filterlist.StorageID, min(l, uint64(len(rest))))
 	idx.multiple = nil
 	for range l {
-		keyBuffer, rest = dec.AppendBytes(keyBuffer[:0], rest)
-		if len(keyBuffer) != shortcutLength {
-			return b, fmt.Errorf("decoding shortcut %q: bad length %d", keyBuffer, len(keyBuffer))
-		}
-
-		sc := newShortcut(keyBuffer)
-		if _, ok := idx.rules[sc]; ok {
+		var sc shortcut
+		sc, keyBuffer, rest, err = decodeShortcut(&dec, keyBuffer, rest)
+		if err != nil {
+			return b, fmt.Errorf("decoding shortcut: %w", err)
+		} else if _, ok := idx.rules[sc]; ok {
 			return b, fmt.Errorf("decoding shortcut %q: duplicate shortcut", keyBuffer)
 		}
 
@@ -384,17 +390,40 @@ func (idx *ShortcutIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error)
 	return rest, nil
 }
 
+// decodeShortcut decodes a shortcut from b, using buf for its bytes.  key is
+// buf with the bytes of the shortcut.  dec must not be nil.
+func decodeShortcut(
+	dec *ufcbor.Decoder,
+	buf []byte,
+	b []byte,
+) (sc shortcut, key, rest []byte, err error) {
+	key, rest = dec.AppendBytes(buf[:0], b)
+	err = dec.Err()
+	if err != nil {
+		return 0, key, b, err
+	} else if len(key) != shortcutLength {
+		return 0, key, b, fmt.Errorf("%q: bad length %d", key, len(key))
+	}
+
+	return newShortcut(key), key, rest, nil
+}
+
 // decodeIDs decodes a non-empty array of rule IDs from b.  dec must not be nil.
 func decodeIDs(
 	dec *ufcbor.Decoder,
 	b []byte,
 ) (ids []filterlist.StorageID, rest []byte, err error) {
 	n, rest := dec.DecodeArrayStart(b)
-	if n == 0 {
+	err = dec.Err()
+	if err != nil {
+		return nil, b, fmt.Errorf("decoding ids: %w", err)
+	} else if n == 0 {
 		return nil, b, errors.Error("no rule ids")
 	}
 
-	ids = make([]filterlist.StorageID, 0, n)
+	// Don't trust n for the capacity, since every encoded ID takes at least one
+	// byte.
+	ids = make([]filterlist.StorageID, 0, min(n, uint64(len(rest))))
 	for i := range n {
 		var id filterlist.StorageID
 		rest, err = id.UnmarshalBinaryRest(rest)

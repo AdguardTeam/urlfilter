@@ -274,6 +274,29 @@ func TestShortcutIndex_UnmarshalBinary_invalid(t *testing.T) {
 	}
 }
 
+func TestShortcutIndex_UnmarshalBinary_partial(t *testing.T) {
+	t.Parallel()
+
+	enc := ufcbor.NewEncoder()
+
+	validID := filterlist.NewStorageID(uftest.ListID1, 0)
+	validIDData, err := validID.AppendBinary(nil)
+	require.NoError(t, err)
+
+	// The first shortcut is valid, the second one has no rules.
+	data := enc.EncodeMapStart(nil, 2)
+	data = enc.EncodeBytes(data, []byte("abcde"))
+	data = append(enc.EncodeArrayStart(data, 1), validIDData...)
+	data = enc.EncodeBytes(data, []byte("fghij"))
+	data = enc.EncodeArrayStart(data, 0)
+
+	idx := lookup.NewShortcutIndex()
+	require.Error(t, idx.UnmarshalBinary(data))
+
+	r := rules.NewRequest("https://abcde.example/", "", rules.TypeOther)
+	assertMatch(t, idx, r, filterlist.StorageID{})
+}
+
 func BenchmarkShortcutIndex_AppendMatching(b *testing.B) {
 	s := newStorage(b, testRuleTextAll)
 	idx := lookup.NewShortcutIndex()
