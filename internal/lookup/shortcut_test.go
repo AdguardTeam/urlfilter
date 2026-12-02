@@ -319,11 +319,11 @@ func BenchmarkShortcutIndex_AppendMatching(b *testing.B) {
 	assertMatch(b, idx, r, filterlist.NewStorageID(1, 0))
 
 	// Most recent results:
-	//	goos: linux
+	//	goos: windows
 	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter/internal/lookup
-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
-	//	BenchmarkShortcutIndex_AppendMatching-16  	 6299392	       191.3 ns/op	       0 B/op	       0 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkShortcutIndex_AppendMatching-16                         	18647641	        69.35 ns/op	       0 B/op	       0 allocs/op
 }
 
 func BenchmarkShortcutIndex_AppendMatching_baseFilter(b *testing.B) {
@@ -353,11 +353,11 @@ func BenchmarkShortcutIndex_AppendMatching_baseFilter(b *testing.B) {
 	assert.True(b, matched)
 
 	// Most recent results:
-	//	goos: linux
+	//	goos: windows
 	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter/internal/lookup
-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
-	//	BenchmarkShortcutIndex_AppendMatching_baseFilter-16  	 1000000	      1039 ns/op	       0 B/op	       0 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkShortcutIndex_AppendMatching_baseFilter-16              	 1763043	       674.4 ns/op	       0 B/op	       0 allocs/op
 }
 
 func BenchmarkShortcutIndex_init_baseFilter(b *testing.B) {
@@ -393,10 +393,10 @@ func BenchmarkShortcutIndex_init_baseFilter(b *testing.B) {
 	}))
 
 	// Most recent results:
-	//	goos: linux
+	//	goos: windows
 	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter/internal/lookup
-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
-	//	BenchmarkShortcutIndex_init_baseFilter/add-16                    	      12	  95937651 ns/op	60541030 B/op	  820519 allocs/op
-	//	BenchmarkShortcutIndex_init_baseFilter/unmarshal_binary-16       	     100	  11775669 ns/op	 7743815 B/op	  132933 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkShortcutIndex_init_baseFilter/add-16                    	      15	  73419213 ns/op	59626280 B/op	  750434 allocs/op
+	//	BenchmarkShortcutIndex_init_baseFilter/unmarshal_binary-16       	     177	   7033028 ns/op	 4648899 B/op	   66862 allocs/op
 }

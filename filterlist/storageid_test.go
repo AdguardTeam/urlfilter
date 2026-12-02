@@ -56,9 +56,9 @@ func BenchmarkStorageID_UnmarshalBinary(b *testing.B) {
 	require.Equal(b, orig, decoded)
 
 	// Most recent results:
-	//	goos: linux
+	//	goos: windows
 	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter/filterlist
-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
-	//	BenchmarkStorageID_UnmarshalBinary-16    	80872926	        14.66 ns/op	       0 B/op	       0 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkStorageID_UnmarshalBinary-16    	68286187	        18.15 ns/op	       0 B/op	       0 allocs/op
 }

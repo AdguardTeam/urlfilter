@@ -264,12 +264,12 @@ func BenchmarkDomainIndex_init_baseFilter(b *testing.B) {
 	}))
 
 	// Most recent results:
-	//	goos: linux
+	//	goos: windows
 	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter/internal/lookup
-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
-	//	BenchmarkDomainIndex_init_baseFilter/add-16  	      15	  74477428 ns/op	59832396 B/op	  763929 allocs/op
-	//	BenchmarkDomainIndex_init_baseFilter/unmarshal_binary-16         	    1180	   1004302 ns/op	  725402 B/op	   13025 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkDomainIndex_init_baseFilter/add-16            	      19	  59670737 ns/op	59986316 B/op	  760322 allocs/op
+	//	BenchmarkDomainIndex_init_baseFilter/unmarshal_binary-16         	    1393	    929873 ns/op	  725479 B/op	   13025 allocs/op
 }
 
 func TestDomainIndex_UnmarshalBinary_invalid(t *testing.T) {
