@@ -17,12 +17,20 @@ type StorageID struct {
 }
 
 // NewStorageID converts a pair of a [rules.ListID] and rule-list index into a
-// StorageID.  ruleIdx must not be negative.
+// StorageID.  ruleIdx must not be negative for the ID of a rule.  An ID with a
+// negative rule index never identifies a rule, so indexes use such IDs as
+// markers.
 func NewStorageID(listID rules.ListID, ruleIdx int64) (id StorageID) {
 	return StorageID{
 		listID:  listID,
 		ruleIdx: ruleIdx,
 	}
+}
+
+// RuleIdx returns the index of the rule in its rule list.  It is negative if id
+// is not the ID of a rule, see [NewStorageID].
+func (id StorageID) RuleIdx() (ruleIdx int64) {
+	return id.ruleIdx
 }
 
 // type check
@@ -79,6 +87,13 @@ func (id *StorageID) UnmarshalBinaryRest(b []byte) (rest []byte, err error) {
 	err = dec.Err()
 	if err != nil {
 		return b, fmt.Errorf("decoding id values: %w", err)
+	}
+
+	// Only the IDs of rules are encoded.
+	err = validate.NotNegative("rule index", ruleIdx)
+	if err != nil {
+		// Don't wrap the error, because it's informative enough as is.
+		return b, err
 	}
 
 	id.listID = rules.ListID(listID)

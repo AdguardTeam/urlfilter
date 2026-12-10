@@ -109,6 +109,44 @@ func TestMatchSimplePattern(t *testing.T) {
 	assert.NotNil(t, rule)
 }
 
+func TestNetworkEngine_AppendAllMatching_duplicates(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		ruleText  string
+		url       string
+		sourceURL string
+	}{{
+		// The shortcut "ab.cd" is twice in the URL.
+		name:      "shortcut",
+		ruleText:  "||ab.cd^",
+		url:       "https://ab.cd/ab.cd",
+		sourceURL: "",
+	}, {
+		// Both permitted domains are domains of the source.
+		name:      "domain",
+		ruleText:  "/ads$domain=example.org|sub.example.org",
+		url:       "https://ads.example/ads",
+		sourceURL: "https://sub.example.org/",
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newTestRuleStorage(t, uftest.ListID1, tc.ruleText)
+			engine := urlfilter.NewNetworkEngine(s)
+
+			r := rules.NewRequest(tc.url, tc.sourceURL, rules.TypeOther)
+			got := engine.AppendAllMatching(nil, r)
+			require.Len(t, got, 1)
+
+			assert.Equal(t, tc.ruleText, got[0].String())
+		})
+	}
+}
+
 // BenchmarkNetworkEngine_heapAlloc is a benchmark used to measure changes in
 // the heap-allocated memory during typical operation of a network engine.  It
 // reports the following additional metrics:
@@ -188,16 +226,16 @@ func BenchmarkNetworkEngine_heapAlloc(b *testing.B) {
 	}
 
 	// Most recent results:
-	//	goos: linux
+	//	goos: windows
 	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter
-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
-	//	BenchmarkNetworkEngine_heapAlloc/1_matching-16         	      19	 596322530 ns/op	  26954900 heap_after_compilation_bytes/op	  43912191 heap_after_matching_bytes/op	  17014617 heap_initial_bytes/op	53033945 B/op	  478614 allocs/op
-	//	BenchmarkNetworkEngine_heapAlloc/10_matching-16        	       2	5265160096 ns/op	  29720404 heap_after_compilation_bytes/op	  35210416 heap_after_matching_bytes/op	  17022604 heap_initial_bytes/op	57823092 B/op	  525983 allocs/op
-	//	BenchmarkNetworkEngine_heapAlloc/100_matching-16       	       1	52285670563 ns/op	  27124520 heap_after_compilation_bytes/op	  59143136 heap_after_matching_bytes/op	  16805568 heap_initial_bytes/op	104155600 B/op	  999623 allocs/op
-	//	BenchmarkNetworkEngine_heapAlloc/1_non_matching-16     	     220	  54164869 ns/op	  27103175 heap_after_compilation_bytes/op	  27064962 heap_after_matching_bytes/op	  16834564 heap_initial_bytes/op	35604989 B/op	  335118 allocs/op
-	//	BenchmarkNetworkEngine_heapAlloc/10_non_matching-16    	     219	  54304573 ns/op	  27093596 heap_after_compilation_bytes/op	  27024218 heap_after_matching_bytes/op	  16843144 heap_initial_bytes/op	35605910 B/op	  335118 allocs/op
-	//	BenchmarkNetworkEngine_heapAlloc/100_non_matching-16   	     214	  55357801 ns/op	  27251615 heap_after_compilation_bytes/op	  26951231 heap_after_matching_bytes/op	  16842193 heap_initial_bytes/op	35605147 B/op	  335117 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkNetworkEngine_heapAlloc/1_matching-16     	       3	 362883400 ns/op	  18828139 heap_after_compilation_bytes/op	  28123877 heap_after_matching_bytes/op	  15064453 heap_initial_bytes/op	50366536 B/op	  436823 allocs/op
+	//	BenchmarkNetworkEngine_heapAlloc/10_matching-16    	       1	3080689600 ns/op	  18830336 heap_after_compilation_bytes/op	  28310944 heap_after_matching_bytes/op	  15065056 heap_initial_bytes/op	55557064 B/op	  484343 allocs/op
+	//	BenchmarkNetworkEngine_heapAlloc/100_matching-16   	       1	30661133300 ns/op	  18829920 heap_after_compilation_bytes/op	  28217120 heap_after_matching_bytes/op	  15065832 heap_initial_bytes/op	101871664 B/op	  957971 allocs/op
+	//	BenchmarkNetworkEngine_heapAlloc/1_non_matching-16 	      28	  46468079 ns/op	  18829691 heap_after_compilation_bytes/op	  18831741 heap_after_matching_bytes/op	  15066084 heap_initial_bytes/op	32196658 B/op	  294555 allocs/op
+	//	BenchmarkNetworkEngine_heapAlloc/10_non_matching-16         	      21	  49842195 ns/op	  18830292 heap_after_compilation_bytes/op	  18832427 heap_after_matching_bytes/op	  15066749 heap_initial_bytes/op	32197112 B/op	  294557 allocs/op
+	//	BenchmarkNetworkEngine_heapAlloc/100_non_matching-16        	      24	  47848021 ns/op	  18831642 heap_after_compilation_bytes/op	  18833872 heap_after_matching_bytes/op	  15068161 heap_initial_bytes/op	32197175 B/op	  294557 allocs/op
 }
 
 // networkEngineMeasurement emulates a life cycle of a network filtering engine.
@@ -216,8 +254,6 @@ func (m *networkEngineMeasurement) run(
 ) {
 	tb.Helper()
 
-	runtime.GC()
-
 	m.initialSum += heapAlloc()
 
 	e := newTestNetworkEngine(tb)
@@ -235,6 +271,9 @@ func (m *networkEngineMeasurement) run(
 	mustMatchOnce(tb, matchedOnce)
 
 	m.afterMatchingSum += heapAlloc()
+
+	// Don't let the engine be collected before the last measurement.
+	runtime.KeepAlive(e)
 }
 
 // reqTypeToInternal converts a string value from requests.json to a valid

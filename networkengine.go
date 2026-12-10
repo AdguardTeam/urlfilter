@@ -1,6 +1,8 @@
 package urlfilter
 
 import (
+	"slices"
+
 	"github.com/AdguardTeam/golibs/container"
 	"github.com/AdguardTeam/golibs/syncutil"
 	"github.com/AdguardTeam/urlfilter/filterlist"
@@ -139,9 +141,22 @@ func (e *NetworkEngine) AppendAllMatching(
 	*idsPtr = e.shortcutsIndex.AppendMatching(*idsPtr, r)
 	*idsPtr = e.domainsIndex.AppendMatching(*idsPtr, r)
 
-	for _, id := range *idsPtr {
+	// The indexes return a rule once for every part of the request that it is
+	// indexed by, such as each window of the URL that has its shortcut, or
+	// each domain of the source in its domain modifier.  Keep the IDs of the
+	// matching rules at the start of ids, which has been read up to there, to
+	// skip them.  Few rules match a request, so checking them is cheap.
+	ids := *idsPtr
+	matched := 0
+	for _, id := range ids {
+		if slices.Contains(ids[:matched], id) {
+			continue
+		}
+
 		nr := e.ruleStorage.RetrieveNetworkRule(id)
 		if nr != nil && nr.Match(r) {
+			ids[matched] = id
+			matched++
 			res = append(res, nr)
 		}
 	}
