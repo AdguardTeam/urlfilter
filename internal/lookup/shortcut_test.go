@@ -32,6 +32,10 @@ func TestShortcutIndex_Add(t *testing.T) {
 		text: testRuleTextNoShortcutsURL,
 	}, {
 		want: assert.True,
+		name: "exact_shortcut_length",
+		text: "||a.com^",
+	}, {
+		want: assert.True,
 		name: "success",
 		text: testRuleText,
 	}}
@@ -160,6 +164,42 @@ func TestShortcutIndex_AppendMatching(t *testing.T) {
 			assertMatch(t, idx, r, tc.wantID)
 		})
 	}
+
+	t.Run("multi_rule_fifo_order", func(t *testing.T) {
+		t.Parallel()
+
+		// Two rules sharing the same 6-char shortcut must be returned in FIFO
+		// insertion order both before and after binary round-trip.
+		rulesText := "||abcdef^$script\n||abcdef^$image\n"
+		sMulti := newStorage(t, rulesText)
+		idxMulti := lookup.NewShortcutIndex()
+		loadIndex(t, idxMulti, sMulti)
+
+		r := rules.NewRequestForHostname("abcdef")
+		want := []filterlist.StorageID{
+			filterlist.NewStorageID(1, 0),
+			filterlist.NewStorageID(1, 17),
+		}
+		assert.Equal(t, want, idxMulti.AppendMatching(nil, r))
+
+		data, err := idxMulti.AppendBinary(nil)
+		require.NoError(t, err)
+
+		decoded := lookup.NewShortcutIndex()
+		require.NoError(t, decoded.UnmarshalBinary(data))
+		assert.Equal(t, want, decoded.AppendMatching(nil, r))
+	})
+
+	t.Run("trailing_exact_length", func(t *testing.T) {
+		t.Parallel()
+
+		sExact := newStorage(t, "||a.com^")
+		idxExact := lookup.NewShortcutIndex()
+		loadIndex(t, idxExact, sExact)
+
+		r := rules.NewRequestForHostname("a.com")
+		assertMatch(t, idxExact, r, filterlist.NewStorageID(1, 0))
+	})
 }
 
 func BenchmarkShortcutIndex_AppendMatching(b *testing.B) {
