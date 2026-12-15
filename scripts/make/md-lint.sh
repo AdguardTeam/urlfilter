@@ -16,6 +16,8 @@ fi
 
 # TODO(a.garipov):  Add all *.md files.
 markdownlint \
+	./CONTRIBUTING.md \
 	./README.md \
+	./SECURITY.md \
 	./cmd/README.md \
 	;
