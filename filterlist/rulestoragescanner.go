@@ -59,3 +59,49 @@ func (s *RuleStorageScanner) Rule() (r rules.Rule, id StorageID) {
 
 	return f, NewStorageID(rules.ListID(f.GetFilterListID()), idx)
 }
+
+// CountFastDomains counts pure simple domain rules and fast-path host rule
+// hostnames across all underlying scanners without allocating rules.
+func (s *RuleStorageScanner) CountFastDomains() (simpleCount, hostCount int) {
+	for _, sc := range s.Scanners {
+		scSimple, scHost := sc.CountFastDomains()
+		simpleCount += scSimple
+		hostCount += scHost
+	}
+
+	return simpleCount, hostCount
+}
+
+// ScanFast advances s to the next rule across all underlying scanners using
+// [RuleScanner.ScanFast].
+func (s *RuleStorageScanner) ScanFast() (
+	simpleDomain []byte,
+	hostLine []byte,
+	rule rules.Rule,
+	listID rules.ListID,
+	ruleIdx int64,
+	ok bool,
+) {
+	if len(s.Scanners) == 0 {
+		return nil, nil, nil, 0, 0, false
+	}
+
+	if s.currentScanner == nil {
+		s.currentScannerIdx = 0
+		s.currentScanner = s.Scanners[s.currentScannerIdx]
+	}
+
+	for {
+		simpleDomain, hostLine, rule, listID, ruleIdx, ok = s.currentScanner.ScanFast()
+		if ok {
+			return simpleDomain, hostLine, rule, listID, ruleIdx, true
+		}
+
+		if s.currentScannerIdx == len(s.Scanners)-1 {
+			return nil, nil, nil, 0, 0, false
+		}
+
+		s.currentScannerIdx++
+		s.currentScanner = s.Scanners[s.currentScannerIdx]
+	}
+}
