@@ -11,8 +11,12 @@ import (
 )
 
 // heapAlloc is a helper that returns the current heap-allocated bytes as
-// counted by the runtime.
+// counted by the runtime.  It collects garbage first, so that the result is
+// the memory that is still in use, regardless of when the garbage collector
+// last ran.
 func heapAlloc() (heap float64) {
+	runtime.GC()
+
 	m := runtime.MemStats{}
 	runtime.ReadMemStats(&m)
 

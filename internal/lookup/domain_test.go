@@ -8,6 +8,7 @@ import (
 
 	"github.com/AdguardTeam/urlfilter/filterlist"
 	"github.com/AdguardTeam/urlfilter/internal/lookup"
+	"github.com/AdguardTeam/urlfilter/internal/ufcbor"
 	"github.com/AdguardTeam/urlfilter/internal/uftest"
 	"github.com/AdguardTeam/urlfilter/rules"
 	"github.com/fxamacker/cbor/v2"
@@ -263,10 +264,92 @@ func BenchmarkDomainIndex_init_baseFilter(b *testing.B) {
 	}))
 
 	// Most recent results:
-	//	goos: linux
+	//	goos: windows
 	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter/internal/lookup
-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
-	//	BenchmarkDomainIndex_init_baseFilter/add-16  	      15	  74477428 ns/op	59832396 B/op	  763929 allocs/op
-	//	BenchmarkDomainIndex_init_baseFilter/unmarshal_binary-16         	    1180	   1004302 ns/op	  725402 B/op	   13025 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkDomainIndex_init_baseFilter/add-16            	      19	  59670737 ns/op	59986316 B/op	  760322 allocs/op
+	//	BenchmarkDomainIndex_init_baseFilter/unmarshal_binary-16         	    1393	    929873 ns/op	  725479 B/op	   13025 allocs/op
+}
+
+func TestDomainIndex_UnmarshalBinary_invalid(t *testing.T) {
+	t.Parallel()
+
+	enc := ufcbor.NewEncoder()
+
+	validID := filterlist.NewStorageID(uftest.ListID1, 0)
+	validIDData, err := validID.AppendBinary(nil)
+	require.NoError(t, err)
+
+	badID := filterlist.NewStorageID(uftest.ListID1, -1)
+	badIDData, err := badID.AppendBinary(nil)
+	require.NoError(t, err)
+
+	domain := []byte("example.org")
+
+	testCases := []struct {
+		name    string
+		wantErr string
+		data    []byte
+	}{{
+		name:    "cut_after_key_header",
+		wantErr: "",
+		data:    enc.EncodeMapStart(nil, 1)[:1:1],
+	}, {
+		name:    "cut_after_key",
+		wantErr: "decoding domain \"example.org\": decoding ids",
+		data:    enc.EncodeBytes(enc.EncodeMapStart(nil, 1), domain),
+	}, {
+		name:    "huge_ids_len",
+		wantErr: "",
+		data: append(
+			enc.EncodeArrayStart(enc.EncodeBytes(enc.EncodeMapStart(nil, 1), domain), 1<<60),
+			validIDData...,
+		),
+	}, {
+		name:    "negative_rule_idx",
+		wantErr: "",
+		data: append(
+			enc.EncodeArrayStart(enc.EncodeBytes(enc.EncodeMapStart(nil, 1), domain), 1),
+			badIDData...,
+		),
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// An empty wantErr only requires an error.
+			idx := lookup.NewDomainIndex()
+			assert.ErrorContains(t, idx.UnmarshalBinary(tc.data), tc.wantErr)
+		})
+	}
+}
+
+func TestDomainIndex_UnmarshalBinary_partial(t *testing.T) {
+	t.Parallel()
+
+	enc := ufcbor.NewEncoder()
+
+	validID := filterlist.NewStorageID(uftest.ListID1, 0)
+	validIDData, err := validID.AppendBinary(nil)
+	require.NoError(t, err)
+
+	badID := filterlist.NewStorageID(uftest.ListID1, -1)
+	badIDData, err := badID.AppendBinary(nil)
+	require.NoError(t, err)
+
+	// The first domain is valid, the second one has an ID with a negative rule
+	// index.
+	data := enc.EncodeMapStart(nil, 2)
+	data = enc.EncodeBytes(data, []byte("example.org"))
+	data = append(enc.EncodeArrayStart(data, 1), validIDData...)
+	data = enc.EncodeBytes(data, []byte("example.net"))
+	data = append(enc.EncodeArrayStart(data, 1), badIDData...)
+
+	idx := lookup.NewDomainIndex()
+	require.Error(t, idx.UnmarshalBinary(data))
+
+	r := rules.NewRequest("https://ads.example/", "https://example.org/", rules.TypeOther)
+	assertMatch(t, idx, r, filterlist.StorageID{})
 }

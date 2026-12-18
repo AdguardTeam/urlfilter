@@ -8,6 +8,7 @@ import (
 
 	"github.com/AdguardTeam/urlfilter/filterlist"
 	"github.com/AdguardTeam/urlfilter/internal/lookup"
+	"github.com/AdguardTeam/urlfilter/internal/ufcbor"
 	"github.com/AdguardTeam/urlfilter/internal/uftest"
 	"github.com/AdguardTeam/urlfilter/rules"
 	"github.com/fxamacker/cbor/v2"
@@ -34,6 +35,10 @@ func TestShortcutIndex_Add(t *testing.T) {
 		want: assert.True,
 		name: "success",
 		text: testRuleText,
+	}, {
+		want: assert.True,
+		name: "shortcut_length",
+		text: testRuleShortcutLength + "\n",
 	}}
 
 	for _, tc := range testCases {
@@ -162,6 +167,136 @@ func TestShortcutIndex_AppendMatching(t *testing.T) {
 	}
 }
 
+// testRuleShortcutLength is a rule with a shortcut of exactly shortcutLength
+// characters.
+const testRuleShortcutLength = "||ab.cd^"
+
+func TestShortcutIndex_AppendMatching_shortcutLength(t *testing.T) {
+	t.Parallel()
+
+	s := newStorage(t, testRuleShortcutLength+"\n")
+	idx := lookup.NewShortcutIndex()
+	loadIndex(t, idx, s)
+
+	// The shortcut is at the very end of the URLs of these requests.
+	for _, hostname := range []string{"ab.cd", "www.ab.cd"} {
+		t.Run(hostname, func(t *testing.T) {
+			t.Parallel()
+
+			r := rules.NewRequestForHostname(hostname)
+			assertMatch(t, idx, r, filterlist.NewStorageID(1, 0))
+		})
+	}
+}
+
+func TestShortcutIndex_Add_notRuleID(t *testing.T) {
+	t.Parallel()
+
+	r, err := rules.NewNetworkRule(testRule, uftest.ListID1)
+	require.NoError(t, err)
+
+	idx := lookup.NewShortcutIndex()
+
+	// IDs with a negative rule index are the index's own markers.
+	assert.False(t, idx.Add(r, filterlist.NewStorageID(uftest.ListID1, -1)))
+	assertMatch(t, idx, rules.NewRequestForHostname(uftest.Host), filterlist.StorageID{})
+}
+
+func TestShortcutIndex_Reset(t *testing.T) {
+	t.Parallel()
+
+	s := newBaseFilterStorage(t)
+
+	fresh := lookup.NewShortcutIndex()
+	loadIndex(t, fresh, s)
+
+	reused := lookup.NewShortcutIndex()
+	loadIndex(t, reused, newStorage(t, testRuleTextAll))
+	reused.Reset()
+	loadIndex(t, reused, s)
+
+	assertSameShortcutResults(t, fresh, reused)
+}
+
+func TestShortcutIndex_UnmarshalBinary_invalid(t *testing.T) {
+	t.Parallel()
+
+	enc := ufcbor.NewEncoder()
+
+	// appendIDs appends an encoded array of ids to orig.
+	appendIDs := func(orig []byte, ids ...filterlist.StorageID) (res []byte) {
+		res = enc.EncodeArrayStart(orig, uint64(len(ids)))
+		for _, id := range ids {
+			var err error
+			res, err = id.AppendBinary(res)
+			require.NoError(t, err)
+		}
+
+		return res
+	}
+
+	validID := filterlist.NewStorageID(uftest.ListID1, 0)
+	scBytes := []byte("abcde")
+
+	testCases := []struct {
+		name string
+		data []byte
+	}{{
+		name: "no_ids",
+		data: appendIDs(enc.EncodeBytes(enc.EncodeMapStart(nil, 1), scBytes)),
+	}, {
+		name: "negative_rule_idx",
+		data: appendIDs(
+			enc.EncodeBytes(enc.EncodeMapStart(nil, 1), scBytes),
+			filterlist.NewStorageID(uftest.ListID1, -1),
+		),
+	}, {
+		name: "duplicate_shortcut",
+		data: appendIDs(
+			enc.EncodeBytes(
+				appendIDs(enc.EncodeBytes(enc.EncodeMapStart(nil, 2), scBytes), validID),
+				scBytes,
+			),
+			validID,
+		),
+	}, {
+		name: "bad_shortcut_length",
+		data: appendIDs(enc.EncodeBytes(enc.EncodeMapStart(nil, 1), []byte("abcd")), validID),
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			idx := lookup.NewShortcutIndex()
+			assert.Error(t, idx.UnmarshalBinary(tc.data))
+		})
+	}
+}
+
+func TestShortcutIndex_UnmarshalBinary_partial(t *testing.T) {
+	t.Parallel()
+
+	enc := ufcbor.NewEncoder()
+
+	validID := filterlist.NewStorageID(uftest.ListID1, 0)
+	validIDData, err := validID.AppendBinary(nil)
+	require.NoError(t, err)
+
+	// The first shortcut is valid, the second one has no rules.
+	data := enc.EncodeMapStart(nil, 2)
+	data = enc.EncodeBytes(data, []byte("abcde"))
+	data = append(enc.EncodeArrayStart(data, 1), validIDData...)
+	data = enc.EncodeBytes(data, []byte("fghij"))
+	data = enc.EncodeArrayStart(data, 0)
+
+	idx := lookup.NewShortcutIndex()
+	require.Error(t, idx.UnmarshalBinary(data))
+
+	r := rules.NewRequest("https://abcde.example/", "", rules.TypeOther)
+	assertMatch(t, idx, r, filterlist.StorageID{})
+}
+
 func BenchmarkShortcutIndex_AppendMatching(b *testing.B) {
 	s := newStorage(b, testRuleTextAll)
 	idx := lookup.NewShortcutIndex()
@@ -184,11 +319,11 @@ func BenchmarkShortcutIndex_AppendMatching(b *testing.B) {
 	assertMatch(b, idx, r, filterlist.NewStorageID(1, 0))
 
 	// Most recent results:
-	//	goos: linux
+	//	goos: windows
 	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter/internal/lookup
-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
-	//	BenchmarkShortcutIndex_AppendMatching-16  	 6299392	       191.3 ns/op	       0 B/op	       0 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkShortcutIndex_AppendMatching-16                         	18647641	        69.35 ns/op	       0 B/op	       0 allocs/op
 }
 
 func BenchmarkShortcutIndex_AppendMatching_baseFilter(b *testing.B) {
@@ -218,11 +353,11 @@ func BenchmarkShortcutIndex_AppendMatching_baseFilter(b *testing.B) {
 	assert.True(b, matched)
 
 	// Most recent results:
-	//	goos: linux
+	//	goos: windows
 	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter/internal/lookup
-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
-	//	BenchmarkShortcutIndex_AppendMatching_baseFilter-16  	 1000000	      1039 ns/op	       0 B/op	       0 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkShortcutIndex_AppendMatching_baseFilter-16              	 1763043	       674.4 ns/op	       0 B/op	       0 allocs/op
 }
 
 func BenchmarkShortcutIndex_init_baseFilter(b *testing.B) {
@@ -258,10 +393,10 @@ func BenchmarkShortcutIndex_init_baseFilter(b *testing.B) {
 	}))
 
 	// Most recent results:
-	//	goos: linux
+	//	goos: windows
 	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter/internal/lookup
-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
-	//	BenchmarkShortcutIndex_init_baseFilter/add-16                    	      12	  95937651 ns/op	60541030 B/op	  820519 allocs/op
-	//	BenchmarkShortcutIndex_init_baseFilter/unmarshal_binary-16       	     100	  11775669 ns/op	 7743815 B/op	  132933 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkShortcutIndex_init_baseFilter/add-16                    	      15	  73419213 ns/op	59626280 B/op	  750434 allocs/op
+	//	BenchmarkShortcutIndex_init_baseFilter/unmarshal_binary-16       	     177	   7033028 ns/op	 4648899 B/op	   66862 allocs/op
 }

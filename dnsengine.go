@@ -31,21 +31,17 @@ type DNSEngine struct {
 	rulesCount uint64
 }
 
-// bytesPerRuleEst is the estimate of how many bytes a single rule generally
-// takes.  It is based on the AdGuard Base DNS list.
-const bytesPerRuleEst = 64
-
 // NewDNSEngine parses the specified filter lists and returns a *DNSEngine built
 // from them.  s must not be nil.
 func NewDNSEngine(s *filterlist.RuleStorage) (e *DNSEngine) {
-	numRulesEst := s.SizeEstimate() / bytesPerRuleEst
-
 	e = &DNSEngine{
 		rulesStorage: s,
-		ruleIndex:    make(map[string][]filterlist.StorageID, numRulesEst),
-		rulesCount:   0,
-		reqPool:      syncutil.NewPool(func() (v *rules.Request) { return &rules.Request{} }),
-		rulesPool:    syncutil.NewSlicePool[*rules.HostRule](1),
+		// Don't size ruleIndex from the size of the lists, because it only
+		// contains the host rules, and most rules in DNS lists are network
+		// rules.
+		ruleIndex: map[string][]filterlist.StorageID{},
+		reqPool:   syncutil.NewPool(func() (v *rules.Request) { return &rules.Request{} }),
+		rulesPool: syncutil.NewSlicePool[*rules.HostRule](1),
 	}
 
 	netEng := NewNetworkEngineSkipStorageScan(s)

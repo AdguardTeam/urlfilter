@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/AdguardTeam/golibs/errors"
 	"github.com/AdguardTeam/golibs/syncutil"
 	"github.com/AdguardTeam/urlfilter/filterlist"
 	"github.com/AdguardTeam/urlfilter/internal/ufcbor"
@@ -18,8 +19,53 @@ import (
 // shortcutLength is the fixed length used to form URL "shortcuts".
 const shortcutLength = 5
 
-// shortcut is a single shortcut.
-type shortcut string
+// shortcut is a single shortcut: its shortcutLength bytes packed into an
+// integer, the first byte being the most significant, so that shortcuts sort
+// like strings.  Integer keys use the fastest map implementation and contain no
+// pointers, so the index doesn't keep the texts of the rules in memory.
+type shortcut uint64
+
+// shortcutMask is the mask of the bytes of a shortcut.
+const shortcutMask shortcut = 1<<(8*shortcutLength) - 1
+
+// newShortcut returns the shortcut at the beginning of s.  len(s) must not be
+// less than shortcutLength.
+func newShortcut[T string | []byte](s T) (sc shortcut) {
+	for i := range shortcutLength {
+		sc = sc<<8 | shortcut(s[i])
+	}
+
+	return sc
+}
+
+// appendBytes appends the bytes of sc to orig and returns it.
+func (sc shortcut) appendBytes(orig []byte) (res []byte) {
+	res = orig
+	for i := shortcutLength - 1; i >= 0; i-- {
+		res = append(res, byte(sc>>(8*i)))
+	}
+
+	return res
+}
+
+// multipleID returns the marker that [ShortcutIndex.rules] contains for a
+// shortcut with more than one rule, whose IDs are at index i in
+// [ShortcutIndex.multiple].  Its rule index is negative, so that no rule has
+// it, see [filterlist.NewStorageID].  i must not be negative.
+func multipleID(i int) (id filterlist.StorageID) {
+	return filterlist.NewStorageID(0, -int64(i)-1)
+}
+
+// multipleIdx returns the index in [ShortcutIndex.multiple] for id from
+// [ShortcutIndex.rules].  ok is false if id is the ID of a rule.
+func multipleIdx(id filterlist.StorageID) (i int, ok bool) {
+	ruleIdx := id.RuleIdx()
+	if ruleIdx >= 0 {
+		return 0, false
+	}
+
+	return int(-ruleIdx - 1), true
+}
 
 // ShortcutIndex is an index that relies on the rule shortcuts to quickly find
 // matching rules:
@@ -37,8 +83,17 @@ type ShortcutIndex struct {
 	// shortcutsPool contains slices of shortcuts for reuse.
 	shortcutsPool *syncutil.Pool[[]shortcut]
 
-	// shortcuts is the index of a shortcut to its data.
-	shortcuts map[shortcut][]filterlist.StorageID
+	// rules is the index of a shortcut to the ID of its rule.  For the
+	// shortcuts that have more than one rule, the ID is a marker for their IDs
+	// in multiple, see [multipleID].  Most shortcuts have one rule, so keeping
+	// its ID in the map saves a slice for each of them, and most lookups need
+	// one map.
+	rules map[shortcut]filterlist.StorageID
+
+	// multiple contains the IDs of the rules of the shortcuts that have more
+	// than one rule.  Finding them by their index in it rather than by
+	// shortcut saves a second map lookup for the common shortcuts.
+	multiple [][]filterlist.StorageID
 }
 
 // shortcutsInARuleEst is the estimate for the number of shortcuts in a rule
@@ -49,12 +104,58 @@ const shortcutsInARuleEst = 16
 func NewShortcutIndex() (idx *ShortcutIndex) {
 	return &ShortcutIndex{
 		shortcutsPool: syncutil.NewSlicePool[shortcut](shortcutsInARuleEst),
-		shortcuts:     map[shortcut][]filterlist.StorageID{},
+		rules:         map[shortcut]filterlist.StorageID{},
 	}
 }
 
-// Add adds r to the index if r is eligible.  r must not be nil.
+// numRules returns the number of rules with the shortcut sc.
+func (idx *ShortcutIndex) numRules(sc shortcut) (n int) {
+	id, ok := idx.rules[sc]
+	if !ok {
+		return 0
+	} else if i, isMultiple := multipleIdx(id); isMultiple {
+		return len(idx.multiple[i])
+	}
+
+	return 1
+}
+
+// set sets the rules with the shortcut sc, which has no rules yet, to ids.  ids
+// must not be empty and must only contain the IDs of rules.
+func (idx *ShortcutIndex) set(sc shortcut, ids []filterlist.StorageID) {
+	if len(ids) == 1 {
+		idx.rules[sc] = ids[0]
+	} else {
+		idx.setMultiple(sc, ids)
+	}
+}
+
+// setMultiple sets the rules with the shortcut sc, which has no rules in
+// multiple yet, to ids.
+func (idx *ShortcutIndex) setMultiple(sc shortcut, ids []filterlist.StorageID) {
+	idx.rules[sc] = multipleID(len(idx.multiple))
+	idx.multiple = append(idx.multiple, ids)
+}
+
+// add adds the rule with id to the rules with the shortcut sc.
+func (idx *ShortcutIndex) add(sc shortcut, id filterlist.StorageID) {
+	prev, ok := idx.rules[sc]
+	if !ok {
+		idx.rules[sc] = id
+	} else if i, isMultiple := multipleIdx(prev); isMultiple {
+		idx.multiple[i] = append(idx.multiple[i], id)
+	} else {
+		idx.setMultiple(sc, []filterlist.StorageID{prev, id})
+	}
+}
+
+// Add adds r to the index if r is eligible.  r must not be nil.  IDs with a
+// negative rule index aren't the IDs of rules and aren't added.
 func (idx *ShortcutIndex) Add(r *rules.NetworkRule, id filterlist.StorageID) (ok bool) {
+	if id.RuleIdx() < 0 {
+		return false
+	}
+
 	shortcutsPtr := idx.shortcutsPool.Get()
 	defer idx.shortcutsPool.Put(shortcutsPtr)
 
@@ -64,23 +165,22 @@ func (idx *ShortcutIndex) Add(r *rules.NetworkRule, id filterlist.StorageID) (ok
 	}
 
 	var minSC shortcut
-	minLen := uint64(math.MaxUint64)
+	minLen := math.MaxInt
 	for _, sc := range *shortcutsPtr {
-		scIDs := idx.shortcuts[sc]
-
-		if scIDs == nil {
+		n := idx.numRules(sc)
+		if n == 0 {
 			minSC = sc
+
 			break
 		}
 
-		lenSCIds := uint64(len(scIDs))
-		if lenSCIds < minLen {
-			minLen = lenSCIds
+		if n < minLen {
+			minLen = n
 			minSC = sc
 		}
 	}
 
-	idx.shortcuts[minSC] = append(idx.shortcuts[minSC], id)
+	idx.add(minSC, id)
 
 	return true
 }
@@ -98,8 +198,8 @@ func appendRuleShortcuts(orig []shortcut, r *rules.NetworkRule) (res []shortcut)
 		return res
 	}
 
-	for i := range len(r.Shortcut) - shortcutLength {
-		res = append(res, shortcut(r.Shortcut[i:i+shortcutLength]))
+	for i := range len(r.Shortcut) - shortcutLength + 1 {
+		res = append(res, newShortcut(r.Shortcut[i:]))
 	}
 
 	return res
@@ -155,21 +255,45 @@ func (idx *ShortcutIndex) AppendBinary(orig []byte) (res []byte, err error) {
 
 	enc := ufcbor.NewEncoder()
 
-	res = enc.EncodeMapStart(res, uint64(len(idx.shortcuts)))
-	for _, sc := range slices.Sorted(maps.Keys(idx.shortcuts)) {
-		res = enc.EncodeBytes(res, []byte(sc))
+	var scBuf [shortcutLength]byte
+	res = enc.EncodeMapStart(res, uint64(len(idx.rules)))
+	for _, sc := range slices.Sorted(maps.Keys(idx.rules)) {
+		res = enc.EncodeBytes(res, sc.appendBytes(scBuf[:0]))
 
-		ids := idx.shortcuts[sc]
+		ids := idx.appendRules(nil, sc)
 		res = enc.EncodeArrayStart(res, uint64(len(ids)))
 		for i, id := range ids {
 			res, err = id.AppendBinary(res)
 			if err != nil {
-				return res, fmt.Errorf("shortcut %q: encoding id at index %d: %w", sc, i, err)
+				return res, fmt.Errorf(
+					"shortcut %q: encoding id at index %d: %w",
+					sc.appendBytes(nil),
+					i,
+					err,
+				)
 			}
 		}
 	}
 
 	return res, nil
+}
+
+// appendRules appends the IDs of the rules with the shortcut sc to orig and
+// returns it.
+func (idx *ShortcutIndex) appendRules(
+	orig []filterlist.StorageID,
+	sc shortcut,
+) (res []filterlist.StorageID) {
+	res = orig
+
+	id, ok := idx.rules[sc]
+	if !ok {
+		return res
+	} else if i, isMultiple := multipleIdx(id); isMultiple {
+		return append(res, idx.multiple[i]...)
+	}
+
+	return append(res, id)
 }
 
 // AppendMatching appends the IDs of the rules matching r to orig and returns
@@ -185,14 +309,13 @@ func (idx *ShortcutIndex) AppendMatching(
 		return res
 	}
 
-	for i := range l - shortcutLength {
-		sc := shortcut(r.URLLowerCase[i : i+shortcutLength])
-		ids := idx.shortcuts[sc]
-		if len(ids) == 0 {
-			continue
-		}
-
-		res = append(res, ids...)
+	// Each window shares all but one byte with the previous one, so shift the
+	// next byte in rather than reading the whole window again.
+	sc := newShortcut(r.URLLowerCase)
+	res = idx.appendRules(res, sc)
+	for i := shortcutLength; i < l; i++ {
+		sc = (sc<<8 | shortcut(r.URLLowerCase[i])) & shortcutMask
+		res = idx.appendRules(res, sc)
 	}
 
 	return res
@@ -200,7 +323,9 @@ func (idx *ShortcutIndex) AppendMatching(
 
 // Reset prepares idx for reuse.
 func (idx *ShortcutIndex) Reset() {
-	clear(idx.shortcuts)
+	clear(idx.rules)
+	clear(idx.multiple)
+	idx.multiple = idx.multiple[:0]
 }
 
 // type check
@@ -220,8 +345,15 @@ var _ ufencoding.BinaryUnmarshalerRest = (*ShortcutIndex)(nil)
 
 // UnmarshalBinaryRest implements the [ufencoding.BinaryUnmarshalerRest]
 // interface for *ShortcutIndex.  b should be data that has been encoded by
-// [ShortcutIndex.AppendBinary].
+// [ShortcutIndex.AppendBinary].  If it returns an error, idx is empty.
 func (idx *ShortcutIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error) {
+	defer func() {
+		if err != nil {
+			// Don't leave the shortcuts decoded before the error.
+			idx.Reset()
+		}
+	}()
+
 	rest = b
 
 	dec := ufcbor.NewDecoder()
@@ -229,25 +361,25 @@ func (idx *ShortcutIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error)
 	l, rest := dec.DecodeMapStart(rest)
 
 	var keyBuffer []byte
-	idx.shortcuts = make(map[shortcut][]filterlist.StorageID, l)
+	// Don't trust l for the size, since every entry takes more than one byte.
+	idx.rules = make(map[shortcut]filterlist.StorageID, min(l, uint64(len(rest))))
+	idx.multiple = nil
 	for range l {
-		keyBuffer, rest = dec.AppendBytes(keyBuffer[:0], rest)
-
-		var idsLen uint64
-		idsLen, rest = dec.DecodeArrayStart(rest)
-
-		ids := make([]filterlist.StorageID, 0, idsLen)
-		for i := range idsLen {
-			var id filterlist.StorageID
-			rest, err = id.UnmarshalBinaryRest(rest)
-			if err != nil {
-				return b, fmt.Errorf("decoding shortcut %q: id at index %d: %w", keyBuffer, i, err)
-			}
-
-			ids = append(ids, id)
+		var sc shortcut
+		sc, keyBuffer, rest, err = decodeShortcut(&dec, keyBuffer, rest)
+		if err != nil {
+			return b, fmt.Errorf("decoding shortcut: %w", err)
+		} else if _, ok := idx.rules[sc]; ok {
+			return b, fmt.Errorf("decoding shortcut %q: duplicate shortcut", keyBuffer)
 		}
 
-		idx.shortcuts[shortcut(keyBuffer)] = ids
+		var ids []filterlist.StorageID
+		ids, rest, err = decodeIDs(&dec, rest)
+		if err != nil {
+			return b, fmt.Errorf("decoding shortcut %q: %w", keyBuffer, err)
+		}
+
+		idx.set(sc, ids)
 	}
 
 	err = dec.Err()
@@ -256,4 +388,51 @@ func (idx *ShortcutIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error)
 	}
 
 	return rest, nil
+}
+
+// decodeShortcut decodes a shortcut from b, using buf for its bytes.  key is
+// buf with the bytes of the shortcut.  dec must not be nil.
+func decodeShortcut(
+	dec *ufcbor.Decoder,
+	buf []byte,
+	b []byte,
+) (sc shortcut, key, rest []byte, err error) {
+	key, rest = dec.AppendBytes(buf[:0], b)
+	err = dec.Err()
+	if err != nil {
+		return 0, key, b, err
+	} else if len(key) != shortcutLength {
+		return 0, key, b, fmt.Errorf("%q: bad length %d", key, len(key))
+	}
+
+	return newShortcut(key), key, rest, nil
+}
+
+// decodeIDs decodes a non-empty array of rule IDs from b.  dec must not be nil.
+func decodeIDs(
+	dec *ufcbor.Decoder,
+	b []byte,
+) (ids []filterlist.StorageID, rest []byte, err error) {
+	n, rest := dec.DecodeArrayStart(b)
+	err = dec.Err()
+	if err != nil {
+		return nil, b, fmt.Errorf("decoding ids: %w", err)
+	} else if n == 0 {
+		return nil, b, errors.Error("no rule ids")
+	}
+
+	// Don't trust n for the capacity, since every encoded ID takes at least one
+	// byte.
+	ids = make([]filterlist.StorageID, 0, min(n, uint64(len(rest))))
+	for i := range n {
+		var id filterlist.StorageID
+		rest, err = id.UnmarshalBinaryRest(rest)
+		if err != nil {
+			return nil, b, fmt.Errorf("id at index %d: %w", i, err)
+		}
+
+		ids = append(ids, id)
+	}
+
+	return ids, rest, nil
 }

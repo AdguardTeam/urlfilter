@@ -36,8 +36,14 @@ func NewDomainIndex() (idx *DomainIndex) {
 	}
 }
 
-// Add adds r to the index if r is eligible.  r must not be nil.
+// Add adds r to the index if r is eligible.  r must not be nil.  IDs with a
+// negative rule index aren't the IDs of rules and aren't added, since they
+// can't be decoded, see [filterlist.StorageID.UnmarshalBinaryRest].
 func (idx *DomainIndex) Add(r *rules.NetworkRule, id filterlist.StorageID) (ok bool) {
+	if id.RuleIdx() < 0 {
+		return false
+	}
+
 	permittedDomains := r.GetPermittedDomains()
 	if len(permittedDomains) == 0 {
 		return false
@@ -174,30 +180,38 @@ var _ ufencoding.BinaryUnmarshalerRest = (*DomainIndex)(nil)
 
 // UnmarshalBinaryRest implements the [ufencoding.BinaryUnmarshalerRest]
 // interface for *DomainIndex.  b should be data that has been encoded by
-// [DomainIndex.AppendBinary].
+// [DomainIndex.AppendBinary].  If it returns an error, idx is empty.
 func (idx *DomainIndex) UnmarshalBinaryRest(b []byte) (rest []byte, err error) {
+	defer func() {
+		if err != nil {
+			// Don't leave the domains decoded before the error.
+			idx.Reset()
+		}
+	}()
+
 	rest = b
 	dec := ufcbor.NewDecoder()
 
 	l, rest := dec.DecodeMapStart(rest)
 
 	var keyBuffer []byte
-	idx.domainsIndex = make(map[string][]filterlist.StorageID, l)
+	// Don't trust l for the size, since every entry takes more than one byte.
+	idx.domainsIndex = make(map[string][]filterlist.StorageID, min(l, uint64(len(rest))))
 	for range l {
 		keyBuffer, rest = dec.AppendBytes(keyBuffer[:0], rest)
+		err = dec.Err()
+		if err != nil {
+			return b, fmt.Errorf("decoding domain: %w", err)
+		}
 
-		var idsLen uint64
-		idsLen, rest = dec.DecodeArrayStart(rest)
+		if _, ok := idx.domainsIndex[string(keyBuffer)]; ok {
+			return b, fmt.Errorf("decoding domain %q: duplicate domain", keyBuffer)
+		}
 
-		ids := make([]filterlist.StorageID, 0, idsLen)
-		for i := range idsLen {
-			var id filterlist.StorageID
-			rest, err = id.UnmarshalBinaryRest(rest)
-			if err != nil {
-				return b, fmt.Errorf("decoding domain %q: id at index %d: %w", keyBuffer, i, err)
-			}
-
-			ids = append(ids, id)
+		var ids []filterlist.StorageID
+		ids, rest, err = decodeIDs(&dec, rest)
+		if err != nil {
+			return b, fmt.Errorf("decoding domain %q: %w", keyBuffer, err)
 		}
 
 		idx.domainsIndex[string(keyBuffer)] = ids

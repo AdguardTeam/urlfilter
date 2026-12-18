@@ -885,16 +885,16 @@ func BenchmarkDNSEngine_heapAlloc(b *testing.B) {
 	}
 
 	// Most recent results:
-	//	goos: darwin
-	//	goarch: arm64
+	//	goos: windows
+	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter
-	//	cpu: Apple M3
-	//	BenchmarkDNSEngine_heapAlloc/1_matching-8         	       8	 192417896 ns/op	 171684650 heap_after_compilation_bytes/op	 174154105 heap_after_matching_bytes/op	 140625226 heap_initial_bytes/op	33518451 B/op	  533789 allocs/op
-	//	BenchmarkDNSEngine_heapAlloc/10_matching-8        	       2	 1429245396 ns/op	 171551868 heap_after_compilation_bytes/op	 195331496 heap_after_matching_bytes/op	 140615404 heap_initial_bytes/op	54716140 B/op	  1277712 allocs/op
-	//	BenchmarkDNSEngine_heapAlloc/100_matching-8       	       1	 12506500041 ns/op	 171609656 heap_after_compilation_bytes/op	 281924200 heap_after_matching_bytes/op	 140574824 heap_initial_bytes/op	267684776 B/op	  8716885 allocs/op
-	//	BenchmarkDNSEngine_heapAlloc/1_non_matching-8     	      58	  31100568 ns/op	 171625776 heap_after_compilation_bytes/op	 171629768 heap_after_matching_bytes/op	 140584160 heap_initial_bytes/op	31045626 B/op	  450720 allocs/op
-	//	BenchmarkDNSEngine_heapAlloc/10_non_matching-8    	      58	  31121919 ns/op	 171625554 heap_after_compilation_bytes/op	 171629834 heap_after_matching_bytes/op	 140589035 heap_initial_bytes/op	31040805 B/op	  450729 allocs/op
-	//	BenchmarkDNSEngine_heapAlloc/100_non_matching-8   	      58	  30898313 ns/op	 171626982 heap_after_compilation_bytes/op	 171634142 heap_after_matching_bytes/op	 140585366 heap_initial_bytes/op	31048792 B/op	  450819 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkDNSEngine_heapAlloc/1_matching-16         	       3	 392231167 ns/op	 104265677 heap_after_compilation_bytes/op	 149440405 heap_after_matching_bytes/op	  96721213 heap_initial_bytes/op	150036322 B/op	 1450767 allocs/op
+	//	BenchmarkDNSEngine_heapAlloc/10_matching-16        	       1	2605039700 ns/op	 149352896 heap_after_compilation_bytes/op	 149473520 heap_after_matching_bytes/op	 141779760 heap_initial_bytes/op	96490016 B/op	 2075951 allocs/op
+	//	BenchmarkDNSEngine_heapAlloc/100_matching-16       	       1	21544868400 ns/op	 149386248 heap_after_compilation_bytes/op	 149543368 heap_after_matching_bytes/op	 141779824 heap_initial_bytes/op	666513000 B/op	16947518 allocs/op
+	//	BenchmarkDNSEngine_heapAlloc/1_non_matching-16     	      18	  73210650 ns/op	 149402100 heap_after_compilation_bytes/op	 149405977 heap_after_matching_bytes/op	 141780031 heap_initial_bytes/op	33188093 B/op	  423527 allocs/op
+	//	BenchmarkDNSEngine_heapAlloc/10_non_matching-16    	      16	  72529438 ns/op	 149437574 heap_after_compilation_bytes/op	 149441443 heap_after_matching_bytes/op	 141780359 heap_initial_bytes/op	33259103 B/op	  423548 allocs/op
+	//	BenchmarkDNSEngine_heapAlloc/100_non_matching-16   	      15	  73904327 ns/op	 149425529 heap_after_compilation_bytes/op	 149429332 heap_after_matching_bytes/op	 141780503 heap_initial_bytes/op	33241893 B/op	  423728 allocs/op
 }
 
 // DNS filter paths for tests.
@@ -993,8 +993,6 @@ func (m *dnsEngineMeasurement) run(
 	hostnames []string,
 	numIter int,
 ) (allMatched bool) {
-	runtime.GC()
-
 	m.initialSum += heapAlloc()
 
 	dnsEngine := urlfilter.NewDNSEngine(s)
@@ -1016,6 +1014,9 @@ func (m *dnsEngineMeasurement) run(
 	}
 
 	m.afterMatchingSum += heapAlloc()
+
+	// Don't let the engine be collected before the last measurement.
+	runtime.KeepAlive(dnsEngine)
 
 	return allMatched
 }
@@ -1044,11 +1045,11 @@ func BenchmarkDNSEngine_Match(b *testing.B) {
 	assert.True(b, match)
 
 	// Most recent results:
-	//	goos: linux
+	//	goos: windows
 	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter
-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
-	//	BenchmarkDNSEngine_Match-16    	      20	  61072490 ns/op	 3193156 B/op	   68918 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkDNSEngine_Match-16                        	      30	  37714360 ns/op	 4550203 B/op	   96892 allocs/op
 }
 
 func BenchmarkDNSEngine_MatchRequestInto(b *testing.B) {
@@ -1082,11 +1083,11 @@ func BenchmarkDNSEngine_MatchRequestInto(b *testing.B) {
 	assert.True(b, match)
 
 	// Most recent results:
-	//	goos: linux
+	//	goos: windows
 	//	goarch: amd64
 	//	pkg: github.com/AdguardTeam/urlfilter
-	//	cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
-	//	BenchmarkDNSEngine_MatchRequestInto-16    	      22	  50762008 ns/op	  814592 B/op	   27969 allocs/op
+	//	cpu: AMD Ryzen 7 5700X 8-Core Processor
+	//	BenchmarkDNSEngine_MatchRequestInto-16             	      32	  36548475 ns/op	 2177073 B/op	   55942 allocs/op
 }
 
 func FuzzDNSEngine_Match(f *testing.F) {
